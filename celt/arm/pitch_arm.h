@@ -150,6 +150,20 @@ opus_val32 celt_deemphasis_neon(opus_res *y, const opus_val32 *x,
 
 void deemphasis_stereo_simple_neon(celt_sig *in[], opus_res *pcm, int N,
       opus_val16 coef, celt_sig *mem);
+# if !defined(__LP64__)
+/* AArch64 with 32-bit pointers (Apple arm64_32): the assembly loads in[0] and
+   in[1] as two 8-byte pointers, so hand it a zero-extended copy. */
+static OPUS_INLINE void deemphasis_stereo_simple_neon_ilp32(celt_sig *in[],
+      opus_res *pcm, int N, opus_val16 coef, celt_sig *mem)
+{
+   opus_uint64 wide[2];
+   wide[0] = (opus_uint32)(size_t)in[0];
+   wide[1] = (opus_uint32)(size_t)in[1];
+   deemphasis_stereo_simple_neon((celt_sig **)wide, pcm, N, coef, mem);
+}
+#  define deemphasis_stereo_simple_neon(in, pcm, N, coef, mem) \
+      deemphasis_stereo_simple_neon_ilp32(in, pcm, N, coef, mem)
+# endif
 #endif
 
 #  if defined(OPUS_HAVE_RTCD) && \
