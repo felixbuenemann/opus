@@ -87,9 +87,28 @@
 #endif
 
 
+/* AArch64 with 32-bit pointers (Apple arm64_32, the ILP32 ABI). The assembly
+   reads every pointer in the context with a 64-bit load and uses the stride
+   as a 64-bit register, so each pointer gets a zero-extended 8-byte slot and
+   the stride is passed as a 64-bit integer. Pointer arguments need nothing:
+   the ABI zero-extends them in registers. */
+#if defined(__aarch64__) && !defined(__LP64__)
+#define OPUS_TX_ILP32 (1)
+typedef opus_int64 opus_tx_stride;
+#define OPUS_TX_FIELD(type, name) union { type name; opus_uint64 name##_slot; }
+#define OPUS_TX_WIDEN(ctx, name) ((ctx).name##_slot = (opus_uint32)(size_t)(ctx).name)
+#else
+typedef ptrdiff_t opus_tx_stride;
+#define OPUS_TX_FIELD(type, name) type name
+#define OPUS_TX_WIDEN(ctx, name) ((void)0)
+#endif
+/* Call after copying or changing a context that the assembly will read. */
+#define OPUS_TX_WIDEN_ALL(ctx) (OPUS_TX_WIDEN(ctx, map), OPUS_TX_WIDEN(ctx, exp), \
+   OPUS_TX_WIDEN(ctx, tmp), OPUS_TX_WIDEN(ctx, sub), OPUS_TX_WIDEN(ctx, fn))
+
 typedef struct OpusTXContext OpusTXContext;
 typedef void (*opus_tx_fn)(const OpusTXContext *s, void *out, void *in,
-                           ptrdiff_t stride ARG_FIXED(int downshift));
+                           opus_tx_stride stride ARG_FIXED(int downshift));
 
 /* Mirror of the part of FFmpeg's AVTXContext the assembly reads. The field
    offsets are part of the asm ABI: len@0, inv@4, map@8, exp@16, tmp@24,
@@ -97,11 +116,11 @@ typedef void (*opus_tx_fn)(const OpusTXContext *s, void *out, void *in,
 struct OpusTXContext {
    opus_int32 len;             /* Length of the transform */
    opus_int32 inv;             /* If transform is inverse */
-   const opus_int16 *map;      /* Lookup table(s); int16 (max index 1920 < 2^15) */
-   const void *exp;            /* Pre-baked multiplication factors */
-   void *tmp;                  /* Temporary buffer, if needed */
-   const OpusTXContext *sub;   /* Subtransform context */
-   opus_tx_fn fn;              /* Function for the subtransform (fn[0]) */
+   OPUS_TX_FIELD(const opus_int16 *, map);    /* Lookup table(s); int16 (max index 1920 < 2^15) */
+   OPUS_TX_FIELD(const void *, exp);          /* Pre-baked multiplication factors */
+   OPUS_TX_FIELD(void *, tmp);                /* Temporary buffer, if needed */
+   OPUS_TX_FIELD(const OpusTXContext *, sub); /* Subtransform context */
+   OPUS_TX_FIELD(opus_tx_fn, fn);             /* Function for the subtransform (fn[0]) */
 };
 
 

@@ -361,7 +361,7 @@ static void celt_tx_fft15_c(const kiss_fft_cpx *in, kiss_fft_cpx *out, int strid
    winograd_fft5(tmp + 10, 10, 13, 1, 4, 7, out, stride);
 }
 
-static void celt_tx_fft_pfa_15xM_ns_c(const struct OpusTXContext *s, void *out, void *in, ptrdiff_t stride ARG_FIXED(int downshift)) {
+static void celt_tx_fft_pfa_15xM_ns_c(const struct OpusTXContext *s, void *out, void *in, opus_tx_stride stride ARG_FIXED(int downshift)) {
    int i, j;
    int len = s->len;
    int M = s->sub->len;

@@ -80,13 +80,13 @@ typedef char opus_tx_check_sub[(offsetof(OpusTXContext, sub) == 32) ? 1 : -1];
 typedef char opus_tx_check_fn [(offsetof(OpusTXContext, fn)  == 40) ? 1 : -1];
 
 
-void celt_tx_fft4_fwd_float_neon(const OpusTXContext *s, void *out, void *in, ptrdiff_t stride);
-void celt_tx_fft8_ns_float_neon(const OpusTXContext *s, void *out, void *in, ptrdiff_t stride);
-void celt_tx_fft16_ns_float_neon(const OpusTXContext *s, void *out, void *in, ptrdiff_t stride);
-void celt_tx_fft32_ns_float_neon(const OpusTXContext *s, void *out, void *in, ptrdiff_t stride);
-void celt_tx_fft_sr_ns_float_neon(const OpusTXContext *s, void *out, void *in, ptrdiff_t stride);
-void celt_tx_fft_pfa_15xM_ns_float_neon(const OpusTXContext *s, void *out, void *in, ptrdiff_t stride);
-void celt_tx_mdct_inv_float_neon(const OpusTXContext *s, void *out, void *in, ptrdiff_t stride);
+void celt_tx_fft4_fwd_float_neon(const OpusTXContext *s, void *out, void *in, opus_tx_stride stride);
+void celt_tx_fft8_ns_float_neon(const OpusTXContext *s, void *out, void *in, opus_tx_stride stride);
+void celt_tx_fft16_ns_float_neon(const OpusTXContext *s, void *out, void *in, opus_tx_stride stride);
+void celt_tx_fft32_ns_float_neon(const OpusTXContext *s, void *out, void *in, opus_tx_stride stride);
+void celt_tx_fft_sr_ns_float_neon(const OpusTXContext *s, void *out, void *in, opus_tx_stride stride);
+void celt_tx_fft_pfa_15xM_ns_float_neon(const OpusTXContext *s, void *out, void *in, opus_tx_stride stride);
+void celt_tx_mdct_inv_float_neon(const OpusTXContext *s, void *out, void *in, opus_tx_stride stride);
 
 /* M-point power-of-two sub-FFTs. The PFA kernel reads len and map (the
    split-radix parity scatter map); the preshuffled kernels themselves read
@@ -199,20 +199,37 @@ void clt_mdct_backward_tx(const mdct_lookup *l, kiss_fft_scalar *in,
    if (tpl->fn == celt_tx_fft_pfa_15xM_ns_float_neon)
    {
       OpusTXContext mdct, pfa;
+#if defined(OPUS_TX_ILP32)
+      /* The upper half of every slot the assembly loads is written here, not
+         taken from how the constant contexts happen to be laid out. */
+      OpusTXContext p2 = *tpl->sub->sub;
+      OPUS_TX_WIDEN_ALL(p2);
+#endif
       mdct = *tpl;
       mdct.exp = trig;
       mdct.tmp = tmp;
       pfa = *tpl->sub;
       pfa.tmp = tmp;
+#if defined(OPUS_TX_ILP32)
+      pfa.sub = &p2;
+#endif
       mdct.sub = &pfa;
+      OPUS_TX_WIDEN_ALL(pfa);
+      OPUS_TX_WIDEN_ALL(mdct);
       celt_tx_mdct_inv_float_neon(&mdct, out+(overlap>>1), in,
-                                  (ptrdiff_t)stride*sizeof(kiss_fft_scalar));
+                                  (opus_tx_stride)stride*sizeof(kiss_fft_scalar));
    } else {
       OpusTXContext mdct = *tpl;
+#if defined(OPUS_TX_ILP32)
+      OpusTXContext sr = *tpl->sub;
+      OPUS_TX_WIDEN_ALL(sr);
+      mdct.sub = &sr;
+#endif
       mdct.exp = trig;
       mdct.tmp = tmp;
+      OPUS_TX_WIDEN_ALL(mdct);
       celt_tx_mdct_inv_float_neon(&mdct, out+(overlap>>1), in,
-                                  (ptrdiff_t)stride*sizeof(kiss_fft_scalar));
+                                  (opus_tx_stride)stride*sizeof(kiss_fft_scalar));
    }
 
    /* Mirror on both sides for TDAC (same as mdct.c) */
