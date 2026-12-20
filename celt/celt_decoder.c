@@ -667,6 +667,7 @@ static void feed_plc_state(LPCNetPLCState *lpcnet, celt_sig *decode_mem[2], floa
 {
    int i;
    int offset;
+   int first;
    int nb_samples;
    VARDECL(celt_sig, buf48k);
    VARDECL(opus_int16, buf16k);
@@ -675,17 +676,20 @@ static void feed_plc_state(LPCNetPLCState *lpcnet, celt_sig *decode_mem[2], floa
    nb_samples = nb_frames*FRAME_SIZE;
    ALLOC(buf48k, DECODE_BUFFER_SIZE, celt_sig);
    ALLOC(buf16k, PLC_UPDATE_SAMPLES, opus_int16);
-   if (CC == 1) OPUS_COPY(buf48k, decode_mem[0], DECODE_BUFFER_SIZE);
+   /* Down-sample the end of the buffer: the last 40 ms after a reset. */
+   offset = DECODE_BUFFER_SIZE-SINC_ORDER-1 - 3*(nb_samples-1);
+   celt_assert(3*(nb_samples-1) + SINC_ORDER + offset == DECODE_BUFFER_SIZE-1);
+   /* The de-emphasis starts where its memory no longer matters for the samples that are used:
+      256 samples before them, or at the start of the buffer for the 40 ms. */
+   first = IMAX(0, offset-256);
+   if (CC == 1) OPUS_COPY(&buf48k[first], &decode_mem[0][first], DECODE_BUFFER_SIZE-first);
    else {
-      for (i=0;i<DECODE_BUFFER_SIZE;i++) {
+      for (i=first;i<DECODE_BUFFER_SIZE;i++) {
          buf48k[i] = .5*(decode_mem[0][i] + decode_mem[1][i]);
       }
    }
-   /* Down-sample the end of the buffer: the last 40 ms after a reset. */
-   for (i=1;i<DECODE_BUFFER_SIZE;i++) buf48k[i] += PREEMPHASIS*buf48k[i-1];
+   for (i=first+1;i<DECODE_BUFFER_SIZE;i++) buf48k[i] += PREEMPHASIS*buf48k[i-1];
    *plc_preemphasis_mem = buf48k[DECODE_BUFFER_SIZE-1];
-   offset = DECODE_BUFFER_SIZE-SINC_ORDER-1 - 3*(nb_samples-1);
-   celt_assert(3*(nb_samples-1) + SINC_ORDER + offset == DECODE_BUFFER_SIZE-1);
    for (i=0;i<nb_samples;i++) {
       int j;
       float sum = 0;
