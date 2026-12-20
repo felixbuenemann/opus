@@ -1755,7 +1755,10 @@ int celt_decode_with_ec_dred(CELTDecoder * OPUS_RESTRICT st, const unsigned char
    /* Analysing ahead: the deep PLC state gets every frame as it is decoded, where it otherwise gets
       the last 40 ms once a frame is lost. That takes whole 10-ms frames, and in hybrid mode it is
       SILK that feeds the state. */
-   if (lpcnet != NULL && lpcnet->loaded && lpcnet->analyse_ahead && start == 0
+   /* A frame that is coded as silence is not analysed: there is nothing in it to conceal, and
+      streams of speech with pauses are full of them. The history starts again from the last 40 ms
+      at the next frame that is not, as it does after a loss. */
+   if (lpcnet != NULL && lpcnet->loaded && lpcnet->analyse_ahead && start == 0 && !silence
          && mode->Fs != 96000 && N%(3*FRAME_SIZE) == 0)
    {
       if (st->plc_history_current)
