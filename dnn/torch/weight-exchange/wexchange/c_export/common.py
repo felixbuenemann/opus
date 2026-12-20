@@ -45,7 +45,8 @@ def print_vector(writer, vector, name, dtype='float', reshape_8x4=False, static=
         'opus_uint16' : 'uint16',
         'opus_int16' : 'int16',
         'int' : 'int',
-        'qweight': 'qweight'
+        'qweight': 'qweight',
+        'int4': 'int4'
     }
 
 
@@ -63,6 +64,11 @@ f'''
 
     v = np.reshape(vector, (-1))
 
+    ctype = dtype
+    if dtype == 'int4':
+        v = pack_int4(v)
+        ctype = 'opus_uint8'
+
     if debug_float:
         f.write('#ifndef DISABLE_DEBUG_FLOAT\n')
     f.write(
@@ -75,7 +81,7 @@ f'''
     if static:
         f.write('static ')
 
-    f.write(f'const {dtype} {name}[{len(v)}] = {{\n    ')
+    f.write(f'const {ctype} {name}[{len(v)}] = {{\n    ')
 
     for i in range(0, len(v)):
 
@@ -123,9 +129,24 @@ def extract_diagonal(A):
 
     return diag, B
 
-def quantize_weight(weight, scale):
+def pack_int4(v):
+    """ packs weights in [-8, 7] two to a byte; v is in the order that reshape_8x4 gives
+
+    Blocks of 8 outputs by 4 inputs take 16 bytes. A byte has a weight of the first 4 outputs
+    in its low nibble, with 8 added, and the weight 4 outputs further in its high nibble, in
+    two's complement (see cgemv8x4_int4() in dnn/vec.h).
+    """
+    v = np.asarray(v).astype('int').reshape((-1, 2, 16))
+    return ((v[:, 0, :] + 8) | ((v[:, 1, :] & 0xF) << 4)).reshape((-1,))
+
+
+def quantize_weight(weight, scale, bits=8):
     scale = scale + 1e-30
     Aq = np.round(weight / scale).astype('int')
+    if bits == 4:
+        if Aq.max() > 7 or Aq.min() < -8:
+            raise ValueError("value out of bounds in quantize_weight")
+        return Aq
     if Aq.max() > 127 or Aq.min() <= -128:
         raise ValueError("value out of bounds in quantize_weight")
     Aq = np.clip(np.round(weight / scale).astype('int'), -128, 127)
@@ -172,13 +193,17 @@ def print_sparse_weight(writer, A, name, scale=1/128, have_diag=True, quantize=F
 
 
 
-def compute_scaling(weight):
+def compute_scaling(weight, bits=8):
     """ computes optimal scaling vector for weight of shape (features_in, features_out) """
 
     n_in, n_out = weight.shape
     assert n_in % 4 == 0 and n_out % 8 == 0
 
     weight_max_abs = np.max(np.abs(weight), axis=0)
+    if bits == 4:
+        # the 4-bit kernels cannot saturate, so only the range matters
+        return weight_max_abs / 7
+
     weight_max_sum = np.max(np.abs(weight[: n_in : 2] + weight[1 : n_in : 2]), axis=0)
     scale_max = weight_max_abs / 127
     scale_sum = weight_max_sum / 129
@@ -201,6 +226,9 @@ def print_linear_layer(writer : CWriter,
                        quantize : bool = True):
 
     """ prints linear layer
+
+    quantize=4 stores the weights with 4 bits each, which only makes sense for a model that
+    was trained for it. True means 8 bits.
 
     Parameters:
     -----------
@@ -228,22 +256,29 @@ def print_linear_layer(writer : CWriter,
 
     nb_inputs, nb_outputs = weight.shape
 
+    bits = 4 if quantize == 4 else 8
+    if bits == 4 and sparse:
+        raise ValueError('sparse layers cannot have 4-bit weights')
+
     if scale is None and quantize:
-        scale = compute_scaling(weight)
+        scale = compute_scaling(weight, bits)
 
 
     if sparse:
         weight_q = print_sparse_weight(writer, weight, name + "_weights", scale=scale, have_diag=diagonal, quantize=quantize)
     else:
         if quantize:
-            weight_q = quantize_weight(weight, scale)
-            print_vector(writer, weight_q, name + "_weights_int8", dtype='opus_int8', reshape_8x4=True)
+            weight_q = quantize_weight(weight, scale, bits)
+            # the array keeps its name so that linear_init() finds it, the type says what is in it
+            print_vector(writer, weight_q, name + "_weights_int8", dtype='int4' if bits == 4 else 'opus_int8', reshape_8x4=True)
 
         print_vector(writer, weight, name + "_weights_float", dtype='float', reshape_8x4=False, debug_float=quantize)
 
     if quantize:
-        subias = (np.zeros(nb_outputs) if bias is None else bias) - np.sum(weight_q * scale, axis=0)
-        print_vector(writer, subias, name + "_subias")
+        if bits != 4:
+            # the 4-bit kernels have no use for it
+            subias = (np.zeros(nb_outputs) if bias is None else bias) - np.sum(weight_q * scale, axis=0)
+            print_vector(writer, subias, name + "_subias")
 
         final_scale = scale / 127 * np.ones(nb_outputs)
         print_vector(writer, final_scale, name + "_scale")
