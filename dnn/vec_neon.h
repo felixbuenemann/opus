@@ -390,7 +390,70 @@ static inline void cgemv8x4(float *_out, const opus_int8 *w, const float *scale,
       x_short = vcombine_s16(vmovn_s32(xi0), vmovn_s32(xi4));
       vst1_s8(&x[i], vmovn_s16(x_short));
    }
-   for (i=0;i<rows;i+=8)
+   /* Four blocks of eight rows at a time. One block alone keeps only four
+      accumulators busy, so each multiply-accumulate waits for the previous one
+      on the same accumulator. Sixteen independent accumulators share the loads
+      of x and let the multiplies overlap. Integer sums: the result is the same. */
+   for (i=0;i+32<=rows;i+=32)
+   {
+      const opus_int8 *w0 = w, *w1 = w+8*cols, *w2 = w+16*cols, *w3 = w+24*cols;
+      int32x4_t a0, a1, a2, a3, a4, a5, a6, a7;
+      int32x4_t b0, b1, b2, b3, b4, b5, b6, b7;
+      a0 = a1 = a2 = a3 = a4 = a5 = a6 = a7 = vdupq_n_s32(0);
+      b0 = b1 = b2 = b3 = b4 = b5 = b6 = b7 = vdupq_n_s32(0);
+      j=0;
+      for (;j<cols-4;j+=8)
+      {
+         int8x16_t vx0, vx1;
+         vx0 = vreinterpretq_s8_s32(vld1q_dup_s32((int*)(void*)&x[j]));
+         vx1 = vreinterpretq_s8_s32(vld1q_dup_s32((int*)(void*)&x[j+4]));
+         a0 = vdotprod(a0, vld1q_s8(w0), vx0);
+         a1 = vdotprod(a1, vld1q_s8(&w0[16]), vx0);
+         a2 = vdotprod(a2, vld1q_s8(w1), vx0);
+         a3 = vdotprod(a3, vld1q_s8(&w1[16]), vx0);
+         a4 = vdotprod(a4, vld1q_s8(w2), vx0);
+         a5 = vdotprod(a5, vld1q_s8(&w2[16]), vx0);
+         a6 = vdotprod(a6, vld1q_s8(w3), vx0);
+         a7 = vdotprod(a7, vld1q_s8(&w3[16]), vx0);
+         b0 = vdotprod(b0, vld1q_s8(&w0[32]), vx1);
+         b1 = vdotprod(b1, vld1q_s8(&w0[48]), vx1);
+         b2 = vdotprod(b2, vld1q_s8(&w1[32]), vx1);
+         b3 = vdotprod(b3, vld1q_s8(&w1[48]), vx1);
+         b4 = vdotprod(b4, vld1q_s8(&w2[32]), vx1);
+         b5 = vdotprod(b5, vld1q_s8(&w2[48]), vx1);
+         b6 = vdotprod(b6, vld1q_s8(&w3[32]), vx1);
+         b7 = vdotprod(b7, vld1q_s8(&w3[48]), vx1);
+         w0 += 64; w1 += 64; w2 += 64; w3 += 64;
+      }
+      a0 = vaddq_s32(a0, b0); a1 = vaddq_s32(a1, b1);
+      a2 = vaddq_s32(a2, b2); a3 = vaddq_s32(a3, b3);
+      a4 = vaddq_s32(a4, b4); a5 = vaddq_s32(a5, b5);
+      a6 = vaddq_s32(a6, b6); a7 = vaddq_s32(a7, b7);
+      for (;j<cols;j+=4)
+      {
+         int8x16_t vx;
+         vx = vreinterpretq_s8_s32(vld1q_dup_s32((int*)(void*)&x[j]));
+         a0 = vdotprod(a0, vld1q_s8(w0), vx);
+         a1 = vdotprod(a1, vld1q_s8(&w0[16]), vx);
+         a2 = vdotprod(a2, vld1q_s8(w1), vx);
+         a3 = vdotprod(a3, vld1q_s8(&w1[16]), vx);
+         a4 = vdotprod(a4, vld1q_s8(w2), vx);
+         a5 = vdotprod(a5, vld1q_s8(&w2[16]), vx);
+         a6 = vdotprod(a6, vld1q_s8(w3), vx);
+         a7 = vdotprod(a7, vld1q_s8(&w3[16]), vx);
+         w0 += 32; w1 += 32; w2 += 32; w3 += 32;
+      }
+      vst1q_f32(&_out[i], vmulq_f32(vld1q_f32(&scale[i]), vcvtq_f32_s32(a0)));
+      vst1q_f32(&_out[i+4], vmulq_f32(vld1q_f32(&scale[i+4]), vcvtq_f32_s32(a1)));
+      vst1q_f32(&_out[i+8], vmulq_f32(vld1q_f32(&scale[i+8]), vcvtq_f32_s32(a2)));
+      vst1q_f32(&_out[i+12], vmulq_f32(vld1q_f32(&scale[i+12]), vcvtq_f32_s32(a3)));
+      vst1q_f32(&_out[i+16], vmulq_f32(vld1q_f32(&scale[i+16]), vcvtq_f32_s32(a4)));
+      vst1q_f32(&_out[i+20], vmulq_f32(vld1q_f32(&scale[i+20]), vcvtq_f32_s32(a5)));
+      vst1q_f32(&_out[i+24], vmulq_f32(vld1q_f32(&scale[i+24]), vcvtq_f32_s32(a6)));
+      vst1q_f32(&_out[i+28], vmulq_f32(vld1q_f32(&scale[i+28]), vcvtq_f32_s32(a7)));
+      w = w3;
+   }
+   for (;i<rows;i+=8)
    {
       int32x4_t acc0, acc1;
       int32x4_t acc2, acc3;
