@@ -179,6 +179,8 @@ extern "C" {
 #define OPUS_GET_QEXT_REQUEST 4057
 #define OPUS_SET_IGNORE_EXTENSIONS_REQUEST 4058
 #define OPUS_GET_IGNORE_EXTENSIONS_REQUEST 4059
+#define OPUS_SET_DEEP_PLC_ANALYSE_AHEAD_REQUEST 4060
+#define OPUS_GET_DEEP_PLC_ANALYSE_AHEAD_REQUEST 4061
 
 /** Defines for the presence of extended APIs. */
 #define OPUS_HAVE_OPUS_PROJECTION_H
@@ -835,6 +837,19 @@ extern "C" {
 /** Gets whether the decoder is ignoring extensions.
   * @hideinitializer */
 #define OPUS_GET_IGNORE_EXTENSIONS(x) OPUS_GET_IGNORE_EXTENSIONS_REQUEST, opus_check_int_ptr(x)
+
+/** If set to 1, the decoder keeps the analysis for deep packet loss concealment up to date
+  * with every frame it decodes, instead of analysing the recent signal when a packet is lost.
+  * That moves most of the cost of concealing the first lost frame to the frames before it,
+  * at the price of some computation for every frame decoded in SILK or hybrid mode.
+  * It only has an effect when deep PLC is in use (decoder complexity 5 or more).
+  * @param[in] x <tt>opus_int32</tt>: 1 to analyse ahead, 0 to analyse when a packet is lost (default).
+  * @hideinitializer */
+#define OPUS_SET_DEEP_PLC_ANALYSE_AHEAD(x) OPUS_SET_DEEP_PLC_ANALYSE_AHEAD_REQUEST, opus_check_int(x)
+/** Gets whether the decoder analyses ahead for deep packet loss concealment.
+  * @param[out] x <tt>opus_int32 *</tt>: 1 if enabled, 0 if disabled.
+  * @hideinitializer */
+#define OPUS_GET_DEEP_PLC_ANALYSE_AHEAD(x) OPUS_GET_DEEP_PLC_ANALYSE_AHEAD_REQUEST, opus_check_int_ptr(x)
 
 /**@}*/
 

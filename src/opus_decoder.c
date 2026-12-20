@@ -74,6 +74,7 @@ struct OpusDecoder {
    int          arch;
 #ifdef ENABLE_DEEP_PLC
     LPCNetPLCState lpcnet;
+    int          analyse_ahead;
 #endif
 
    /* Everything beyond this point gets cleared on a reset */
@@ -397,6 +398,10 @@ static int opus_decode_frame(OpusDecoder *st, const unsigned char *data,
    } else {
       frame_size = audiosize;
    }
+
+#ifdef ENABLE_DEEP_PLC
+   st->lpcnet.analyse_ahead = st->analyse_ahead && st->complexity >= 5;
+#endif
 
    /* SILK processing */
    if (mode != MODE_CELT_ONLY)
@@ -1233,6 +1238,28 @@ int opus_decoder_ctl(OpusDecoder *st, int request, ...)
        *value = st->ignore_extensions;
    }
    break;
+#ifdef ENABLE_DEEP_PLC
+   case OPUS_SET_DEEP_PLC_ANALYSE_AHEAD_REQUEST:
+   {
+       opus_int32 value = va_arg(ap, opus_int32);
+       if(value<0 || value>1)
+       {
+          goto bad_arg;
+       }
+       st->analyse_ahead = value;
+   }
+   break;
+   case OPUS_GET_DEEP_PLC_ANALYSE_AHEAD_REQUEST:
+   {
+       opus_int32 *value = va_arg(ap, opus_int32*);
+       if (!value)
+       {
+          goto bad_arg;
+       }
+       *value = st->analyse_ahead;
+   }
+   break;
+#endif
 #ifdef USE_WEIGHTS_FILE
    case OPUS_SET_DNN_BLOB_REQUEST:
    {

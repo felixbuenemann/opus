@@ -65,6 +65,7 @@ int lpcnet_plc_init(LPCNetPLCState *st) {
   fargan_init(&st->fargan);
   lpcnet_encoder_init(&st->enc);
   st->loaded = 0;
+  st->analyse_ahead = 0;
 #ifndef USE_WEIGHTS_FILE
   ret = init_plcmodel(&st->model, plcmodel_arrays);
   if (ret == 0) st->loaded = 1;
@@ -142,6 +143,40 @@ static void queue_features(LPCNetPLCState *st, const float *features) {
   OPUS_COPY(&st->cont_features[(CONT_VECTORS-1)*NB_FEATURES], features, NB_FEATURES);
 }
 
+/* When analysing ahead, the first good frame after a loss analyses at most this many of the
+   concealed frames before it and the feature extractor restarts there. That scores the same
+   as analysing the whole burst and keeps the cost of that frame bounded. */
+#define PLC_AHEAD_CATCHUP 2
+
+/* Brings the feature extractor and the predictor up to date with the signal in st->pcm.
+   The frames from analysis_pos on have not been analysed yet and the predictor has not seen
+   those from predict_pos on. */
+static void plc_analyse(LPCNetPLCState *st) {
+  int i;
+  int count = 0;
+  if (st->analysis_gap) lpcnet_encoder_reset(&st->enc);
+  if (st->predict_pos == 0) OPUS_CLEAR(&st->plc_net, 1);
+  else st->plc_net = st->plc_bak[0];
+  while (st->analysis_pos + FRAME_SIZE <= PLC_BUF_SIZE) {
+    float x[FRAME_SIZE];
+    float plc_features[2*NB_BANDS+NB_FEATURES+1];
+    celt_assert(st->analysis_pos >= 0);
+    for (i=0;i<FRAME_SIZE;i++) x[i] = 32768.f*st->pcm[st->analysis_pos+i];
+    burg_cepstral_analysis(plc_features, x);
+    lpcnet_compute_single_frame_features_float(&st->enc, x, st->features, st->arch);
+    if ((!st->analysis_gap || count>0) && st->analysis_pos >= st->predict_pos) {
+      queue_features(st, st->features);
+      OPUS_COPY(&plc_features[2*NB_BANDS], st->features, NB_FEATURES);
+      plc_features[2*NB_BANDS+NB_FEATURES] = 1;
+      st->plc_bak[0] = st->plc_bak[1];
+      st->plc_bak[1] = st->plc_net;
+      compute_plc_pred(st, st->features, plc_features);
+    }
+    st->analysis_pos += FRAME_SIZE;
+    count++;
+  }
+}
+
 /* In this causal version of the code, the DNN model implemented by compute_plc_pred()
    needs to generate two feature vectors to conceal the first lost packet.*/
 
@@ -154,6 +189,21 @@ int lpcnet_plc_update(LPCNetPLCState *st, opus_int16 *pcm) {
   for (i=0;i<FRAME_SIZE;i++) st->pcm[PLC_BUF_SIZE-FRAME_SIZE+i] = (1.f/32768.f)*pcm[i];
   st->loss_count = 0;
   st->blend = 0;
+  if (st->analyse_ahead && st->loaded) {
+    /* Analyse this frame now. Otherwise lpcnet_plc_conceal() has to analyse the whole history
+       when the first frame is lost, which is most of the cost of concealing that frame.
+       The predictor then also runs over every frame since the last loss, not only over those
+       still in the buffer. */
+    if (st->analysis_pos < PLC_BUF_SIZE - (PLC_AHEAD_CATCHUP+1)*FRAME_SIZE) {
+      st->analysis_pos = PLC_BUF_SIZE - (PLC_AHEAD_CATCHUP+1)*FRAME_SIZE;
+      st->analysis_gap = 1;
+    }
+    plc_analyse(st);
+    st->analysis_gap = 0;
+    st->predict_pos = PLC_BUF_SIZE;
+    /* The predictor is in step with the signal: there is nothing to take back at the next loss. */
+    st->plc_bak[0] = st->plc_bak[1] = st->plc_net;
+  }
   return 0;
 }
 
@@ -162,28 +212,7 @@ int lpcnet_plc_conceal(LPCNetPLCState *st, opus_int16 *pcm) {
   int i;
   celt_assert(st->loaded);
   if (st->blend == 0) {
-    int count = 0;
-    if (st->analysis_gap) lpcnet_encoder_reset(&st->enc);
-    if (st->predict_pos == 0) OPUS_CLEAR(&st->plc_net, 1);
-    else st->plc_net = st->plc_bak[0];
-    while (st->analysis_pos + FRAME_SIZE <= PLC_BUF_SIZE) {
-      float x[FRAME_SIZE];
-      float plc_features[2*NB_BANDS+NB_FEATURES+1];
-      celt_assert(st->analysis_pos >= 0);
-      for (i=0;i<FRAME_SIZE;i++) x[i] = 32768.f*st->pcm[st->analysis_pos+i];
-      burg_cepstral_analysis(plc_features, x);
-      lpcnet_compute_single_frame_features_float(&st->enc, x, st->features, st->arch);
-      if ((!st->analysis_gap || count>0) && st->analysis_pos >= st->predict_pos) {
-        queue_features(st, st->features);
-        OPUS_COPY(&plc_features[2*NB_BANDS], st->features, NB_FEATURES);
-        plc_features[2*NB_BANDS+NB_FEATURES] = 1;
-        st->plc_bak[0] = st->plc_bak[1];
-        st->plc_bak[1] = st->plc_net;
-        compute_plc_pred(st, st->features, plc_features);
-      }
-      st->analysis_pos += FRAME_SIZE;
-      count++;
-    }
+    plc_analyse(st);
     st->plc_bak[0] = st->plc_bak[1];
     st->plc_bak[1] = st->plc_net;
     get_fec_or_pred(st, st->features);
