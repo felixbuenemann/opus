@@ -327,6 +327,11 @@ dump_data_LDADD = $(LPCNET_OBJ) $(CELT_OBJ) $(LIBM)
 dump_weights_blob_SOURCES = dnn/write_lpcnet_weights.c
 dump_weights_blob_LDADD = $(LIBM)
 dump_weights_blob_CFLAGS = $(AM_CFLAGS) -DDUMP_BINARY_WEIGHTS
+
+noinst_PROGRAMS += dnn/tests/test_unit_int4
+dnn_tests_test_unit_int4_SOURCES = dnn/tests/test_unit_int4.c
+dnn_tests_test_unit_int4_LDADD = $(LPCNET_OBJ) $(CELT_OBJ) $(LIBM)
+TESTS += dnn/tests/test_unit_int4
 endif
 if ENABLE_DRED
 TESTS += tests/test_opus_dred
@@ -384,6 +389,7 @@ EXTRA_DIST = opus.pc.in \
              celt/meson.build \
              celt/tests/meson.build \
              dnn/meson.build \
+             dnn/tests/meson.build \
              dnn/README.md \
              silk/meson.build \
              silk/tests/meson.build \

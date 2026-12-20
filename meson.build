@@ -679,6 +679,9 @@ configure_file(output: 'config.h', configuration: opus_conf)
 if not opt_tests.disabled()
   subdir('celt/tests')
   subdir('silk/tests')
+  if opt_deep_plc.enabled()
+    subdir('dnn/tests')
+  endif
   subdir('tests')
 endif
 
