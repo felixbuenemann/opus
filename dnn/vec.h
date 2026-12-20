@@ -312,6 +312,40 @@ static inline void cgemv8x4(float *out, const opus_int8 *w, const float *scale, 
 }
 #endif
 
+/* Same as cgemv8x4(), but for weights of 4 bits each. The matrix is still made of blocks of
+   8 rows by 4 columns, only that a block now takes 16 bytes: byte k has the weight for row k/4
+   and column k%4 in its low nibble, and the one for row 4+k/4 and column k%4 in its high nibble.
+   The high nibble is in two's complement and the low one has 8 added to it, so a byte read as
+   a signed char is 16*high + low + 8. A dot product instruction can take such bytes as they
+   are, and again after an arithmetic shift by 4 that leaves just the high nibbles. The low
+   nibbles follow from the difference of the two, minus 8*sum(x) for the offset.
+   The input is signed, with the scalar's saturation, on all architectures. */
+static inline void cgemv8x4_int4(float *out, const opus_uint8 *w, const float *scale, int rows, int cols, const float *_x)
+{
+   int i, j, k;
+   opus_int8 x[MAX_INPUTS];
+   for (i=0;i<cols;i++)
+   {
+      int xi = (int)floor(.5+127*_x[i]);
+      x[i] = IMAX(-128, IMIN(127, xi));
+   }
+   for (i=0;i<rows;i+=8)
+   {
+      int acc[8] = {0};
+      for (j=0;j<cols;j+=4)
+      {
+         for (k=0;k<16;k++)
+         {
+            int xk = x[j+(k&3)];
+            acc[k>>2] += ((w[k]&0xF) - 8)*xk;
+            acc[4+(k>>2)] += (((w[k]>>4)^8) - 8)*xk;
+         }
+         w += 16;
+      }
+      for (k=0;k<8;k++) out[i+k] = scale[i+k]*acc[k];
+   }
+}
+
 /* No AVX2/FMA support */
 #ifndef LPCNET_TEST
 static inline float lpcnet_exp2(float x)
