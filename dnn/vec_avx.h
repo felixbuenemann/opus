@@ -338,7 +338,9 @@ static inline void vector_ps_to_epi8(unsigned char *x, const float *_x, int len)
        xi = _mm256_permute4x64_epi64(xi, 0xD8);
        xi = _mm256_packus_epi16(xi, _mm256_setzero_si256());
        xi = _mm256_permutevar8x32_epi32(xi, _mm256_setr_epi32(0,1, 0,0, 0,0, 0,0));
-       _mm256_storeu_si256 ((__m256i *)(void*)&x[i], xi);
+       /* Only the low 8 bytes are valid, and a full store would run past x[] for the last
+          inputs of a layer that is close to MAX_INPUTS wide. */
+       _mm_storel_epi64((__m128i *)(void*)&x[i], _mm256_castsi256_si128(xi));
    }
 }
 
