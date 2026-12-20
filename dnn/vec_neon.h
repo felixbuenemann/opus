@@ -431,6 +431,116 @@ static inline void cgemv8x4(float *_out, const opus_int8 *w, const float *scale,
    }
 }
 
+/* 4-bit version of cgemv8x4(), see vec.h for the weight layout. */
+static inline void cgemv8x4_int4(float *_out, const opus_uint8 *w, const float *scale, int rows, int cols, const float *_x)
+{
+   int i, j;
+   opus_int32 x_int[MAX_INPUTS/4];
+   opus_int8 *x = (opus_int8*) x_int;
+   const float32x4_t const127 = vdupq_n_f32(127.);
+#if !__ARM_FEATURE_DOTPROD
+   const uint8x16_t mask = vdupq_n_u8(0xF);
+#endif
+   int32x4_t sum, offset;
+   int32x2_t half;
+   sum = vdupq_n_s32(0);
+   for (i=0;i<cols-4;i+=8) {
+      int32x4_t xi0, xi4;
+      int8x8_t x_char;
+      xi0 = vcvtnq_s32_f32(vmulq_f32(const127, vld1q_f32(&_x[i])));
+      xi4 = vcvtnq_s32_f32(vmulq_f32(const127, vld1q_f32(&_x[i+4])));
+      x_char = vqmovn_s16(vcombine_s16(vqmovn_s32(xi0), vqmovn_s32(xi4)));
+      sum = vpadalq_s16(sum, vmovl_s8(x_char));
+      vst1_s8(&x[i], x_char);
+   }
+   if (i<cols) {
+      int32x4_t xi0;
+      int8x8_t x_char;
+      xi0 = vcvtnq_s32_f32(vmulq_f32(const127, vld1q_f32(&_x[i])));
+      x_char = vqmovn_s16(vcombine_s16(vqmovn_s32(xi0), vdup_n_s16(0)));
+      sum = vpadalq_s16(sum, vmovl_s8(x_char));
+      x_int[i>>2] = vget_lane_s32(vreinterpret_s32_s8(x_char), 0);
+   }
+   /* The low nibbles are stored with an offset of 8, this takes it out again. */
+   half = vadd_s32(vget_low_s32(sum), vget_high_s32(sum));
+   offset = vdupq_n_s32(-8*(vget_lane_s32(half, 0) + vget_lane_s32(half, 1)));
+   for (i=0;i<rows;i+=8)
+   {
+      int32x4_t acc0, acc1;
+      j=0;
+#if __ARM_FEATURE_DOTPROD
+      {
+         /* acc0 and acc2 take the bytes as they are, which is 16 times the high nibble plus
+            the low one, acc1 and acc3 take the high nibbles alone. */
+         int32x4_t acc2, acc3;
+         acc0 = offset;
+         acc1 = vdupq_n_s32(0);
+         acc2 = vdupq_n_s32(0);
+         acc3 = vdupq_n_s32(0);
+         for (;j<cols-4;j+=8)
+         {
+            int8x16_t vw0, vw1, vx0, vx1;
+            vx0 = vreinterpretq_s8_s32(vld1q_dup_s32(&x_int[j>>2]));
+            vw0 = vreinterpretq_s8_u8(vld1q_u8(w));
+            acc0 = vdotq_s32(acc0, vw0, vx0);
+            acc1 = vdotq_s32(acc1, vshrq_n_s8(vw0, 4), vx0);
+            vx1 = vreinterpretq_s8_s32(vld1q_dup_s32(&x_int[(j>>2)+1]));
+            vw1 = vreinterpretq_s8_u8(vld1q_u8(&w[16]));
+            acc2 = vdotq_s32(acc2, vw1, vx1);
+            acc3 = vdotq_s32(acc3, vshrq_n_s8(vw1, 4), vx1);
+            w += 32;
+         }
+         acc0 = vaddq_s32(acc0, acc2);
+         acc1 = vaddq_s32(acc1, acc3);
+         if (j<cols)
+         {
+            int8x16_t vw, vx;
+            vx = vreinterpretq_s8_s32(vld1q_dup_s32(&x_int[j>>2]));
+            vw = vreinterpretq_s8_u8(vld1q_u8(w));
+            acc0 = vdotq_s32(acc0, vw, vx);
+            acc1 = vdotq_s32(acc1, vshrq_n_s8(vw, 4), vx);
+            w += 16;
+         }
+         acc0 = vmlsq_n_s32(acc0, acc1, 16);
+      }
+#else
+      /* Without a dot product instruction the small weights still pay off: a product is at
+         most 15*128 in magnitude, so 16 bits can take the sum of two for 8 blocks before
+         anything needs widening. vdotprod() has to widen for every block. */
+      acc0 = offset;
+      acc1 = vdupq_n_s32(0);
+      while (j<cols)
+      {
+         int end;
+         int16x8_t sum0, sum1, sum2, sum3;
+         sum0 = vdupq_n_s16(0);
+         sum1 = vdupq_n_s16(0);
+         sum2 = vdupq_n_s16(0);
+         sum3 = vdupq_n_s16(0);
+         end = IMIN(cols, j+32);
+         for (;j<end;j+=4)
+         {
+            uint8x16_t vw;
+            int8x16_t vx, lo, hi;
+            vx = vreinterpretq_s8_s32(vld1q_dup_s32(&x_int[j>>2]));
+            vw = vld1q_u8(w);
+            lo = vreinterpretq_s8_u8(vandq_u8(vw, mask));
+            hi = vshrq_n_s8(vreinterpretq_s8_u8(vw), 4);
+            sum0 = vmlal_s8(sum0, vget_low_s8(lo), vget_low_s8(vx));
+            sum1 = vmlal_s8(sum1, vget_high_s8(lo), vget_high_s8(vx));
+            sum2 = vmlal_s8(sum2, vget_low_s8(hi), vget_low_s8(vx));
+            sum3 = vmlal_s8(sum3, vget_high_s8(hi), vget_high_s8(vx));
+            w += 16;
+         }
+         acc0 = vpadalq_s16(acc0, vpaddq_s16(sum0, sum1));
+         acc1 = vpadalq_s16(acc1, vpaddq_s16(sum2, sum3));
+      }
+#endif
+      vst1q_f32(&_out[i], vmulq_f32(vld1q_f32(&scale[i]), vcvtq_f32_s32(acc0)));
+      vst1q_f32(&_out[i+4], vmulq_f32(vld1q_f32(&scale[i+4]), vcvtq_f32_s32(acc1)));
+   }
+}
+
 static inline void sparse_cgemv8x4(float *_out, const opus_int8 *w, const int *idx, const float *scale, int rows, int cols, const float *_x)
 {
    int i, j;
