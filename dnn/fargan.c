@@ -88,10 +88,19 @@ static void run_fargan_subframe(FARGANState *st, float *pcm, const float *cond, 
   float gain_1;
   float skip_cat[10000];
   float skip_out[SIG_NET_SKIP_DENSE_OUT_SIZE];
+  int fwc0_size, gru1_size, gru2_size, gru3_size;
   FARGAN *model;
 
   celt_assert(st->cont_initialized);
   model = &st->model;
+  /* A model loaded from a weights file can have narrower layers than the buffers here, see init_fargan_any_width(). */
+  fwc0_size = model->sig_net_fwc0_glu_gate.nb_outputs;
+  gru1_size = model->sig_net_gru1_glu_gate.nb_outputs;
+  gru2_size = model->sig_net_gru2_glu_gate.nb_outputs;
+  gru3_size = model->sig_net_gru3_glu_gate.nb_outputs;
+  celt_assert(fwc0_size <= SIG_NET_FWC0_CONV_OUT_SIZE && gru1_size <= SIG_NET_GRU1_OUT_SIZE);
+  celt_assert(gru2_size <= SIG_NET_GRU2_OUT_SIZE && gru3_size <= SIG_NET_GRU3_OUT_SIZE);
+  celt_assert(model->sig_net_skip_glu_gate.nb_outputs <= SIG_NET_SKIP_DENSE_OUT_SIZE);
 
   compute_generic_dense(&model->sig_net_cond_gain_dense, &gain, cond, ACTIVATION_LINEAR, st->arch);
   gain = exp(gain);
@@ -110,31 +119,30 @@ static void run_fargan_subframe(FARGANState *st, float *pcm, const float *cond, 
   OPUS_COPY(&fwc0_in[FARGAN_COND_SIZE+FARGAN_SUBFRAME_SIZE+4], prev, FARGAN_SUBFRAME_SIZE);
 
   compute_generic_conv1d(&model->sig_net_fwc0_conv, gru1_in, st->fwc0_mem, fwc0_in, SIG_NET_INPUT_SIZE, ACTIVATION_TANH, st->arch);
-  celt_assert(SIG_NET_FWC0_GLU_GATE_OUT_SIZE == model->sig_net_fwc0_glu_gate.nb_outputs);
   compute_glu(&model->sig_net_fwc0_glu_gate, gru1_in, gru1_in, st->arch);
 
   compute_generic_dense(&model->sig_net_gain_dense_out, pitch_gate, gru1_in, ACTIVATION_SIGMOID, st->arch);
 
-  for (i=0;i<FARGAN_SUBFRAME_SIZE;i++) gru1_in[SIG_NET_FWC0_GLU_GATE_OUT_SIZE+i] = pitch_gate[0]*pred[i+2];
-  OPUS_COPY(&gru1_in[SIG_NET_FWC0_GLU_GATE_OUT_SIZE+FARGAN_SUBFRAME_SIZE], prev, FARGAN_SUBFRAME_SIZE);
+  for (i=0;i<FARGAN_SUBFRAME_SIZE;i++) gru1_in[fwc0_size+i] = pitch_gate[0]*pred[i+2];
+  OPUS_COPY(&gru1_in[fwc0_size+FARGAN_SUBFRAME_SIZE], prev, FARGAN_SUBFRAME_SIZE);
   compute_generic_gru(&model->sig_net_gru1_input, &model->sig_net_gru1_recurrent, st->gru1_state, gru1_in, st->arch);
   compute_glu(&model->sig_net_gru1_glu_gate, gru2_in, st->gru1_state, st->arch);
 
-  for (i=0;i<FARGAN_SUBFRAME_SIZE;i++) gru2_in[SIG_NET_GRU1_OUT_SIZE+i] = pitch_gate[1]*pred[i+2];
-  OPUS_COPY(&gru2_in[SIG_NET_GRU1_OUT_SIZE+FARGAN_SUBFRAME_SIZE], prev, FARGAN_SUBFRAME_SIZE);
+  for (i=0;i<FARGAN_SUBFRAME_SIZE;i++) gru2_in[gru1_size+i] = pitch_gate[1]*pred[i+2];
+  OPUS_COPY(&gru2_in[gru1_size+FARGAN_SUBFRAME_SIZE], prev, FARGAN_SUBFRAME_SIZE);
   compute_generic_gru(&model->sig_net_gru2_input, &model->sig_net_gru2_recurrent, st->gru2_state, gru2_in, st->arch);
   compute_glu(&model->sig_net_gru2_glu_gate, gru3_in, st->gru2_state, st->arch);
 
-  for (i=0;i<FARGAN_SUBFRAME_SIZE;i++) gru3_in[SIG_NET_GRU2_OUT_SIZE+i] = pitch_gate[2]*pred[i+2];
-  OPUS_COPY(&gru3_in[SIG_NET_GRU2_OUT_SIZE+FARGAN_SUBFRAME_SIZE], prev, FARGAN_SUBFRAME_SIZE);
+  for (i=0;i<FARGAN_SUBFRAME_SIZE;i++) gru3_in[gru2_size+i] = pitch_gate[2]*pred[i+2];
+  OPUS_COPY(&gru3_in[gru2_size+FARGAN_SUBFRAME_SIZE], prev, FARGAN_SUBFRAME_SIZE);
   compute_generic_gru(&model->sig_net_gru3_input, &model->sig_net_gru3_recurrent, st->gru3_state, gru3_in, st->arch);
-  compute_glu(&model->sig_net_gru3_glu_gate, &skip_cat[SIG_NET_GRU1_OUT_SIZE+SIG_NET_GRU2_OUT_SIZE], st->gru3_state, st->arch);
+  compute_glu(&model->sig_net_gru3_glu_gate, &skip_cat[gru1_size+gru2_size], st->gru3_state, st->arch);
 
-  OPUS_COPY(skip_cat, gru2_in, SIG_NET_GRU1_OUT_SIZE);
-  OPUS_COPY(&skip_cat[SIG_NET_GRU1_OUT_SIZE], gru3_in, SIG_NET_GRU2_OUT_SIZE);
-  OPUS_COPY(&skip_cat[SIG_NET_GRU1_OUT_SIZE+SIG_NET_GRU2_OUT_SIZE+SIG_NET_GRU3_OUT_SIZE], gru1_in, SIG_NET_FWC0_CONV_OUT_SIZE);
-  for (i=0;i<FARGAN_SUBFRAME_SIZE;i++) skip_cat[SIG_NET_GRU1_OUT_SIZE+SIG_NET_GRU2_OUT_SIZE+SIG_NET_GRU3_OUT_SIZE+SIG_NET_FWC0_CONV_OUT_SIZE+i] = pitch_gate[3]*pred[i+2];
-  OPUS_COPY(&skip_cat[SIG_NET_GRU1_OUT_SIZE+SIG_NET_GRU2_OUT_SIZE+SIG_NET_GRU3_OUT_SIZE+SIG_NET_FWC0_CONV_OUT_SIZE+FARGAN_SUBFRAME_SIZE], prev, FARGAN_SUBFRAME_SIZE);
+  OPUS_COPY(skip_cat, gru2_in, gru1_size);
+  OPUS_COPY(&skip_cat[gru1_size], gru3_in, gru2_size);
+  OPUS_COPY(&skip_cat[gru1_size+gru2_size+gru3_size], gru1_in, fwc0_size);
+  for (i=0;i<FARGAN_SUBFRAME_SIZE;i++) skip_cat[gru1_size+gru2_size+gru3_size+fwc0_size+i] = pitch_gate[3]*pred[i+2];
+  OPUS_COPY(&skip_cat[gru1_size+gru2_size+gru3_size+fwc0_size+FARGAN_SUBFRAME_SIZE], prev, FARGAN_SUBFRAME_SIZE);
 
   compute_generic_dense(&model->sig_net_skip_dense, skip_out, skip_cat, ACTIVATION_TANH, st->arch);
   compute_glu(&model->sig_net_skip_glu_gate, skip_out, skip_out, st->arch);
@@ -201,11 +209,98 @@ void fargan_init(FARGANState *st)
   celt_assert(ret == 0);
 }
 
+/* The number of outputs of the layer with this bias array, or 0 if this code cannot run it. */
+static int fargan_layer_width(const WeightArray *arrays, const char *bias, int max_width)
+{
+  int width;
+  while (arrays->name && strcmp(arrays->name, bias) != 0) arrays++;
+  if (arrays->name == NULL) return 0;
+  width = arrays->size/sizeof(float);
+  if (arrays->size != width*(int)sizeof(float) || width <= 0 || width > max_width) return 0;
+  /* The 8-bit kernels work on blocks of 8 outputs and 4 inputs. */
+  if (width&0x7) return 0;
+  return width;
+}
+
+/* init_fargan() in fargan_data.c only accepts the layer sizes of the model this library was built
+   with. A weights file can also hold a signal network with narrower layers, which runs through
+   the same code in less time. This mirrors init_fargan() with the sizes that follow from the
+   widths of the five stages. The conditioning network has to be the one init_fargan() expects. */
+static int init_fargan_any_width(FARGAN *model, const WeightArray *arrays)
+{
+  int fwc0, gru1, gru2, gru3, skip;
+  fwc0 = fargan_layer_width(arrays, "sig_net_fwc0_glu_gate_bias", SIG_NET_FWC0_CONV_OUT_SIZE);
+  gru1 = fargan_layer_width(arrays, "sig_net_gru1_glu_gate_bias", SIG_NET_GRU1_OUT_SIZE);
+  gru2 = fargan_layer_width(arrays, "sig_net_gru2_glu_gate_bias", SIG_NET_GRU2_OUT_SIZE);
+  gru3 = fargan_layer_width(arrays, "sig_net_gru3_glu_gate_bias", SIG_NET_GRU3_OUT_SIZE);
+  skip = fargan_layer_width(arrays, "sig_net_skip_glu_gate_bias", SIG_NET_SKIP_DENSE_OUT_SIZE);
+  if (!fwc0 || !gru1 || !gru2 || !gru3 || !skip) return 1;
+  if (linear_init(&model->cond_net_pembed, arrays, "cond_net_pembed_bias", NULL, NULL,
+      "cond_net_pembed_weights_float", NULL, NULL, NULL, 224, COND_NET_PEMBED_OUT_SIZE)) return 1;
+  if (linear_init(&model->cond_net_fdense1, arrays, "cond_net_fdense1_bias", NULL, NULL,
+      "cond_net_fdense1_weights_float", NULL, NULL, NULL,
+      FARGAN_FEATURES+COND_NET_PEMBED_OUT_SIZE, COND_NET_FCONV1_IN_SIZE)) return 1;
+  if (linear_init(&model->cond_net_fconv1, arrays, "cond_net_fconv1_bias", "cond_net_fconv1_subias",
+      "cond_net_fconv1_weights_int8", "cond_net_fconv1_weights_float", NULL, NULL, "cond_net_fconv1_scale",
+      COND_NET_FCONV1_STATE_SIZE+COND_NET_FCONV1_IN_SIZE, COND_NET_FCONV1_OUT_SIZE)) return 1;
+  if (linear_init(&model->cond_net_fdense2, arrays, "cond_net_fdense2_bias", "cond_net_fdense2_subias",
+      "cond_net_fdense2_weights_int8", "cond_net_fdense2_weights_float", NULL, NULL, "cond_net_fdense2_scale",
+      COND_NET_FCONV1_OUT_SIZE, COND_NET_FDENSE2_OUT_SIZE)) return 1;
+  if (linear_init(&model->sig_net_cond_gain_dense, arrays, "sig_net_cond_gain_dense_bias", NULL, NULL,
+      "sig_net_cond_gain_dense_weights_float", NULL, NULL, NULL, FARGAN_COND_SIZE, 1)) return 1;
+  if (linear_init(&model->sig_net_fwc0_conv, arrays, "sig_net_fwc0_conv_bias", "sig_net_fwc0_conv_subias",
+      "sig_net_fwc0_conv_weights_int8", "sig_net_fwc0_conv_weights_float", NULL, NULL, "sig_net_fwc0_conv_scale",
+      2*SIG_NET_INPUT_SIZE, fwc0)) return 1;
+  if (linear_init(&model->sig_net_fwc0_glu_gate, arrays, "sig_net_fwc0_glu_gate_bias", "sig_net_fwc0_glu_gate_subias",
+      "sig_net_fwc0_glu_gate_weights_int8", "sig_net_fwc0_glu_gate_weights_float", NULL, NULL, "sig_net_fwc0_glu_gate_scale",
+      fwc0, fwc0)) return 1;
+  if (linear_init(&model->sig_net_gru1_input, arrays, NULL, "sig_net_gru1_input_subias",
+      "sig_net_gru1_input_weights_int8", "sig_net_gru1_input_weights_float", NULL, NULL, "sig_net_gru1_input_scale",
+      fwc0+2*FARGAN_SUBFRAME_SIZE, 3*gru1)) return 1;
+  if (linear_init(&model->sig_net_gru1_recurrent, arrays, NULL, "sig_net_gru1_recurrent_subias",
+      "sig_net_gru1_recurrent_weights_int8", "sig_net_gru1_recurrent_weights_float", NULL, NULL, "sig_net_gru1_recurrent_scale",
+      gru1, 3*gru1)) return 1;
+  if (linear_init(&model->sig_net_gru2_input, arrays, NULL, "sig_net_gru2_input_subias",
+      "sig_net_gru2_input_weights_int8", "sig_net_gru2_input_weights_float", NULL, NULL, "sig_net_gru2_input_scale",
+      gru1+2*FARGAN_SUBFRAME_SIZE, 3*gru2)) return 1;
+  if (linear_init(&model->sig_net_gru2_recurrent, arrays, NULL, "sig_net_gru2_recurrent_subias",
+      "sig_net_gru2_recurrent_weights_int8", "sig_net_gru2_recurrent_weights_float", NULL, NULL, "sig_net_gru2_recurrent_scale",
+      gru2, 3*gru2)) return 1;
+  if (linear_init(&model->sig_net_gru3_input, arrays, NULL, "sig_net_gru3_input_subias",
+      "sig_net_gru3_input_weights_int8", "sig_net_gru3_input_weights_float", NULL, NULL, "sig_net_gru3_input_scale",
+      gru2+2*FARGAN_SUBFRAME_SIZE, 3*gru3)) return 1;
+  if (linear_init(&model->sig_net_gru3_recurrent, arrays, NULL, "sig_net_gru3_recurrent_subias",
+      "sig_net_gru3_recurrent_weights_int8", "sig_net_gru3_recurrent_weights_float", NULL, NULL, "sig_net_gru3_recurrent_scale",
+      gru3, 3*gru3)) return 1;
+  if (linear_init(&model->sig_net_gru1_glu_gate, arrays, "sig_net_gru1_glu_gate_bias", "sig_net_gru1_glu_gate_subias",
+      "sig_net_gru1_glu_gate_weights_int8", "sig_net_gru1_glu_gate_weights_float", NULL, NULL, "sig_net_gru1_glu_gate_scale",
+      gru1, gru1)) return 1;
+  if (linear_init(&model->sig_net_gru2_glu_gate, arrays, "sig_net_gru2_glu_gate_bias", "sig_net_gru2_glu_gate_subias",
+      "sig_net_gru2_glu_gate_weights_int8", "sig_net_gru2_glu_gate_weights_float", NULL, NULL, "sig_net_gru2_glu_gate_scale",
+      gru2, gru2)) return 1;
+  if (linear_init(&model->sig_net_gru3_glu_gate, arrays, "sig_net_gru3_glu_gate_bias", "sig_net_gru3_glu_gate_subias",
+      "sig_net_gru3_glu_gate_weights_int8", "sig_net_gru3_glu_gate_weights_float", NULL, NULL, "sig_net_gru3_glu_gate_scale",
+      gru3, gru3)) return 1;
+  if (linear_init(&model->sig_net_skip_glu_gate, arrays, "sig_net_skip_glu_gate_bias", "sig_net_skip_glu_gate_subias",
+      "sig_net_skip_glu_gate_weights_int8", "sig_net_skip_glu_gate_weights_float", NULL, NULL, "sig_net_skip_glu_gate_scale",
+      skip, skip)) return 1;
+  if (linear_init(&model->sig_net_skip_dense, arrays, "sig_net_skip_dense_bias", "sig_net_skip_dense_subias",
+      "sig_net_skip_dense_weights_int8", "sig_net_skip_dense_weights_float", NULL, NULL, "sig_net_skip_dense_scale",
+      gru1+gru2+gru3+fwc0+2*FARGAN_SUBFRAME_SIZE, skip)) return 1;
+  if (linear_init(&model->sig_net_sig_dense_out, arrays, "sig_net_sig_dense_out_bias", "sig_net_sig_dense_out_subias",
+      "sig_net_sig_dense_out_weights_int8", "sig_net_sig_dense_out_weights_float", NULL, NULL, "sig_net_sig_dense_out_scale",
+      skip, FARGAN_SUBFRAME_SIZE)) return 1;
+  if (linear_init(&model->sig_net_gain_dense_out, arrays, "sig_net_gain_dense_out_bias", NULL, NULL,
+      "sig_net_gain_dense_out_weights_float", NULL, NULL, NULL, fwc0, 4)) return 1;
+  return 0;
+}
+
 int fargan_load_model(FARGANState *st, const void *data, int len) {
   WeightArray *list;
   int ret;
   if (parse_weights(&list, data, len) < 0) return -1;
   ret = init_fargan(&st->model, list);
+  if (ret != 0) ret = init_fargan_any_width(&st->model, list);
   opus_free(list);
   if (ret == 0) return 0;
   else return -1;
