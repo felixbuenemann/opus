@@ -663,7 +663,7 @@ static const float sinc_filter[SINC_ORDER+1] = {
 /* Gives the deep PLC state the last nb_frames 10-ms frames of the decoded signal, down-sampled
    to 16 kHz. With reset, it forgets what it had and starts from these frames. Without, they have
    to be the frames that follow the ones it was given last. */
-static void feed_plc_state(LPCNetPLCState *lpcnet, celt_sig *decode_mem[2], float *plc_preemphasis_mem, int CC, int nb_frames, int reset)
+static void feed_plc_state(LPCNetPLCState *lpcnet, celt_sig *decode_mem[2], float *plc_preemphasis_mem, int CC, int nb_frames, int reset, int arch)
 {
    int i;
    int offset;
@@ -691,11 +691,17 @@ static void feed_plc_state(LPCNetPLCState *lpcnet, celt_sig *decode_mem[2], floa
    for (i=first+1;i<DECODE_BUFFER_SIZE;i++) buf48k[i] += PREEMPHASIS*buf48k[i-1];
    *plc_preemphasis_mem = buf48k[DECODE_BUFFER_SIZE-1];
    for (i=0;i<nb_samples;i++) {
+      float sum;
+#ifdef FIXED_POINT
       int j;
-      float sum = 0;
+      sum = 0;
       for (j=0;j<SINC_ORDER+1;j++) {
          sum += buf48k[3*i + j + offset]*sinc_filter[j];
       }
+      (void)arch;
+#else
+      sum = celt_inner_prod(&buf48k[3*i + offset], sinc_filter, SINC_ORDER+1, arch);
+#endif
       buf16k[i] = float2int(MIN32(32767.f, MAX32(-32767.f, sum)));
    }
    if (reset) lpcnet_plc_reset_state(lpcnet);
@@ -705,9 +711,9 @@ static void feed_plc_state(LPCNetPLCState *lpcnet, celt_sig *decode_mem[2], floa
    RESTORE_STACK;
 }
 
-void update_plc_state(LPCNetPLCState *lpcnet, celt_sig *decode_mem[2], float *plc_preemphasis_mem, int CC)
+void update_plc_state(LPCNetPLCState *lpcnet, celt_sig *decode_mem[2], float *plc_preemphasis_mem, int CC, int arch)
 {
-   feed_plc_state(lpcnet, decode_mem, plc_preemphasis_mem, CC, PLC_UPDATE_FRAMES, 1);
+   feed_plc_state(lpcnet, decode_mem, plc_preemphasis_mem, CC, PLC_UPDATE_FRAMES, 1, arch);
 }
 #endif
 
@@ -873,7 +879,7 @@ static void celt_decode_lost(CELTDecoder * OPUS_RESTRICT st, int N, int LM
 #ifdef ENABLE_DEEP_PLC
       /* When analysing ahead, the state already has everything up to the last decoded frame. */
       if (curr_neural && !last_neural && !st->plc_history_current)
-         update_plc_state(lpcnet, decode_mem, &st->plc_preemphasis_mem, C);
+         update_plc_state(lpcnet, decode_mem, &st->plc_preemphasis_mem, C, st->arch);
 #endif
 
       /* We want the excitation for 2 pitch periods in order to look for a
@@ -1164,6 +1170,7 @@ static void celt_decode_lost(CELTDecoder * OPUS_RESTRICT st, int N, int LM
             st->plc_fill += FRAME_SIZE;
          }
          /* Resample to 48 kHz. */
+#ifdef FIXED_POINT
          for (i=0;i<(N+overlap)/3;i++) {
             int j;
             float sum;
@@ -1174,6 +1181,26 @@ static void celt_decode_lost(CELTDecoder * OPUS_RESTRICT st, int N, int LM
             for (sum=0, j=0;j<16;j++) sum += 3*st->plc_pcm[i+j+1]*sinc_filter[3*j+1];
             buf[decode_buffer_size-N+3*i+2] = sum;
          }
+#else
+         {
+            /* The filter split into its three phases, so that each output sample is one inner product. */
+            float phase0[17], phase1[16], phase2[16];
+            float pcm16k[PLC_UPDATE_SAMPLES];
+            int j;
+            celt_assert((N+overlap)/3+16 <= PLC_UPDATE_SAMPLES);
+            for (j=0;j<17;j++) phase0[j] = 3*sinc_filter[3*j];
+            for (j=0;j<16;j++) {
+               phase1[j] = 3*sinc_filter[3*j+2];
+               phase2[j] = 3*sinc_filter[3*j+1];
+            }
+            for (i=0;i<(N+overlap)/3+16;i++) pcm16k[i] = st->plc_pcm[i];
+            for (i=0;i<(N+overlap)/3;i++) {
+               buf[decode_buffer_size-N+3*i] = celt_inner_prod(&pcm16k[i], phase0, 17, st->arch);
+               buf[decode_buffer_size-N+3*i+1] = celt_inner_prod(&pcm16k[i+1], phase1, 16, st->arch);
+               buf[decode_buffer_size-N+3*i+2] = celt_inner_prod(&pcm16k[i+1], phase2, 16, st->arch);
+            }
+         }
+#endif
          OPUS_MOVE(st->plc_pcm, &st->plc_pcm[N/3], st->plc_fill-N/3);
          st->plc_fill -= N/3;
          for (i=0;i<N;i++) {
@@ -1732,9 +1759,9 @@ int celt_decode_with_ec_dred(CELTDecoder * OPUS_RESTRICT st, const unsigned char
          && mode->Fs != 96000 && N%(3*FRAME_SIZE) == 0)
    {
       if (st->plc_history_current)
-         feed_plc_state(lpcnet, decode_mem, &st->plc_preemphasis_mem, CC, N/(3*FRAME_SIZE), 0);
+         feed_plc_state(lpcnet, decode_mem, &st->plc_preemphasis_mem, CC, N/(3*FRAME_SIZE), 0, st->arch);
       else
-         update_plc_state(lpcnet, decode_mem, &st->plc_preemphasis_mem, CC);
+         update_plc_state(lpcnet, decode_mem, &st->plc_preemphasis_mem, CC, st->arch);
       st->plc_history_current = 1;
    } else {
       st->plc_history_current = 0;
