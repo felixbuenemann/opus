@@ -125,6 +125,8 @@ struct OpusCustomDecoder {
    opus_int16 plc_pcm[PLC_UPDATE_SAMPLES];
    int plc_fill;
    float plc_preemphasis_mem;
+   /* Set when the deep PLC state has seen the signal up to the end of decode_mem. */
+   int plc_history_current;
 #endif
 
 #ifdef ENABLE_QEXT
@@ -658,13 +660,19 @@ static const float sinc_filter[SINC_ORDER+1] = {
     4.2931e-05f
 };
 
-void update_plc_state(LPCNetPLCState *lpcnet, celt_sig *decode_mem[2], float *plc_preemphasis_mem, int CC)
+/* Gives the deep PLC state the last nb_frames 10-ms frames of the decoded signal, down-sampled
+   to 16 kHz. With reset, it forgets what it had and starts from these frames. Without, they have
+   to be the frames that follow the ones it was given last. */
+static void feed_plc_state(LPCNetPLCState *lpcnet, celt_sig *decode_mem[2], float *plc_preemphasis_mem, int CC, int nb_frames, int reset)
 {
    int i;
    int offset;
+   int nb_samples;
    VARDECL(celt_sig, buf48k);
    VARDECL(opus_int16, buf16k);
    SAVE_STACK;
+   celt_assert(nb_frames > 0 && nb_frames <= PLC_UPDATE_FRAMES);
+   nb_samples = nb_frames*FRAME_SIZE;
    ALLOC(buf48k, DECODE_BUFFER_SIZE, celt_sig);
    ALLOC(buf16k, PLC_UPDATE_SAMPLES, opus_int16);
    if (CC == 1) OPUS_COPY(buf48k, decode_mem[0], DECODE_BUFFER_SIZE);
@@ -673,12 +681,12 @@ void update_plc_state(LPCNetPLCState *lpcnet, celt_sig *decode_mem[2], float *pl
          buf48k[i] = .5*(decode_mem[0][i] + decode_mem[1][i]);
       }
    }
-   /* Down-sample the last 40 ms. */
+   /* Down-sample the end of the buffer: the last 40 ms after a reset. */
    for (i=1;i<DECODE_BUFFER_SIZE;i++) buf48k[i] += PREEMPHASIS*buf48k[i-1];
    *plc_preemphasis_mem = buf48k[DECODE_BUFFER_SIZE-1];
-   offset = DECODE_BUFFER_SIZE-SINC_ORDER-1 - 3*(PLC_UPDATE_SAMPLES-1);
-   celt_assert(3*(PLC_UPDATE_SAMPLES-1) + SINC_ORDER + offset == DECODE_BUFFER_SIZE-1);
-   for (i=0;i<PLC_UPDATE_SAMPLES;i++) {
+   offset = DECODE_BUFFER_SIZE-SINC_ORDER-1 - 3*(nb_samples-1);
+   celt_assert(3*(nb_samples-1) + SINC_ORDER + offset == DECODE_BUFFER_SIZE-1);
+   for (i=0;i<nb_samples;i++) {
       int j;
       float sum = 0;
       for (j=0;j<SINC_ORDER+1;j++) {
@@ -686,11 +694,16 @@ void update_plc_state(LPCNetPLCState *lpcnet, celt_sig *decode_mem[2], float *pl
       }
       buf16k[i] = float2int(MIN32(32767.f, MAX32(-32767.f, sum)));
    }
-   lpcnet_plc_reset_state(lpcnet);
-   for (i=0;i<PLC_UPDATE_FRAMES;i++) {
+   if (reset) lpcnet_plc_reset_state(lpcnet);
+   for (i=0;i<nb_frames;i++) {
       lpcnet_plc_update(lpcnet, &buf16k[FRAME_SIZE*i]);
    }
    RESTORE_STACK;
+}
+
+void update_plc_state(LPCNetPLCState *lpcnet, celt_sig *decode_mem[2], float *plc_preemphasis_mem, int CC)
+{
+   feed_plc_state(lpcnet, decode_mem, plc_preemphasis_mem, CC, PLC_UPDATE_FRAMES, 1);
 }
 #endif
 
@@ -854,7 +867,9 @@ static void celt_decode_lost(CELTDecoder * OPUS_RESTRICT st, int N, int LM
             fade = QCONST16(.8f,15);
       }
 #ifdef ENABLE_DEEP_PLC
-      if (curr_neural && !last_neural) update_plc_state(lpcnet, decode_mem, &st->plc_preemphasis_mem, C);
+      /* When analysing ahead, the state already has everything up to the last decoded frame. */
+      if (curr_neural && !last_neural && !st->plc_history_current)
+         update_plc_state(lpcnet, decode_mem, &st->plc_preemphasis_mem, C);
 #endif
 
       /* We want the excitation for 2 pitch periods in order to look for a
@@ -1191,6 +1206,9 @@ static void celt_decode_lost(CELTDecoder * OPUS_RESTRICT st, int N, int LM
    }
 #endif
    st->last_frame_type = curr_frame_type;
+#ifdef ENABLE_DEEP_PLC
+   st->plc_history_current = 0;
+#endif
    RESTORE_STACK;
 }
 
@@ -1702,6 +1720,22 @@ int celt_decode_with_ec_dred(CELTDecoder * OPUS_RESTRICT st, const unsigned char
 #endif
 
    deemphasis(out_syn, pcm, N, CC, st->downsample, mode->preemph, st->preemph_memD, accum, st->arch);
+#ifdef ENABLE_DEEP_PLC
+   /* Analysing ahead: the deep PLC state gets every frame as it is decoded, where it otherwise gets
+      the last 40 ms once a frame is lost. That takes whole 10-ms frames, and in hybrid mode it is
+      SILK that feeds the state. */
+   if (lpcnet != NULL && lpcnet->loaded && lpcnet->analyse_ahead && start == 0
+         && mode->Fs != 96000 && N%(3*FRAME_SIZE) == 0)
+   {
+      if (st->plc_history_current)
+         feed_plc_state(lpcnet, decode_mem, &st->plc_preemphasis_mem, CC, N/(3*FRAME_SIZE), 0);
+      else
+         update_plc_state(lpcnet, decode_mem, &st->plc_preemphasis_mem, CC);
+      st->plc_history_current = 1;
+   } else {
+      st->plc_history_current = 0;
+   }
+#endif
    st->loss_duration = 0;
    st->plc_duration = 0;
    st->last_frame_type = FRAME_NORMAL;
