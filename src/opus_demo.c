@@ -137,6 +137,7 @@ void print_usage( char* argv[] )
     fprintf(stderr, "-max_payload <bytes> : maximum payload size in bytes, default: 1024\n" );
     fprintf(stderr, "-complexity <comp>   : encoder complexity, 0 (lowest) ... 10 (highest); default: 10\n" );
     fprintf(stderr, "-dec_complexity <comp> : decoder complexity, 0 (lowest) ... 10 (highest); default: 0\n" );
+    fprintf(stderr, "-deep_plc_ahead      : analyse every decoded frame for deep PLC, not only once a packet is lost\n" );
     fprintf(stderr, "-inbandfec           : enable SILK inband FEC\n" );
     fprintf(stderr, "-forcemono           : force mono encoding, even for stereo input\n" );
     fprintf(stderr, "-dtx                 : enable SILK DTX\n" );
@@ -506,6 +507,7 @@ int main(int argc, char *argv[])
     FILE *packet_loss_file=NULL;
     int dred_duration=0;
     int ignore_extensions=0;
+    int deep_plc_ahead=0;
     int encoder_loss=0;
 #ifdef ENABLE_QEXT
     int enable_qext=0;
@@ -792,6 +794,10 @@ int main(int argc, char *argv[])
             check_decoder_option(encode_only, "-ignore_extensions");
             ignore_extensions = 1;
             args++;
+        } else if( strcmp( argv[ args ], "-deep_plc_ahead" ) == 0 ) {
+            check_decoder_option(encode_only, "-deep_plc_ahead");
+            deep_plc_ahead = 1;
+            args++;
 #ifdef ENABLE_QEXT
         } else if( strcmp( argv[ args ], "-qext" ) == 0 ) {
             check_encoder_option(decode_only, "-qext");
@@ -912,6 +918,7 @@ int main(int argc, char *argv[])
 #endif
        opus_decoder_ctl(dec, OPUS_SET_COMPLEXITY(dec_complexity));
        opus_decoder_ctl(dec, OPUS_SET_IGNORE_EXTENSIONS(ignore_extensions));
+       opus_decoder_ctl(dec, OPUS_SET_DEEP_PLC_ANALYSE_AHEAD(deep_plc_ahead));
     }
     switch(bandwidth)
     {

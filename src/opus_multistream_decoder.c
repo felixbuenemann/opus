@@ -521,6 +521,7 @@ int opus_multistream_decoder_ctl_va_list(OpusMSDecoder *st, int request,
        case OPUS_SET_GAIN_REQUEST:
        case OPUS_SET_COMPLEXITY_REQUEST:
        case OPUS_SET_PHASE_INVERSION_DISABLED_REQUEST:
+       case OPUS_SET_DEEP_PLC_ANALYSE_AHEAD_REQUEST:
        {
           int s;
           /* This works for int32 params */

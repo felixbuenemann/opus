@@ -240,6 +240,36 @@ opus_int32 test_dec_api(void)
    fprintf(stdout,"    OPUS_SET_GAIN ................................ OK.\n");
    fprintf(stdout,"    OPUS_GET_GAIN ................................ OK.\n");
 
+#ifdef ENABLE_DEEP_PLC
+   VG_UNDEF(&i,sizeof(i));
+   err=opus_decoder_ctl(dec, OPUS_GET_DEEP_PLC_ANALYSE_AHEAD(&i));
+   VG_CHECK(&i,sizeof(i));
+   if(err != OPUS_OK || i!=0)test_failed();
+   cfgs++;
+   err=opus_decoder_ctl(dec, OPUS_GET_DEEP_PLC_ANALYSE_AHEAD(null_int_ptr));
+   if(err != OPUS_BAD_ARG)test_failed();
+   cfgs++;
+   err=opus_decoder_ctl(dec, OPUS_SET_DEEP_PLC_ANALYSE_AHEAD(-1));
+   if(err != OPUS_BAD_ARG)test_failed();
+   cfgs++;
+   err=opus_decoder_ctl(dec, OPUS_SET_DEEP_PLC_ANALYSE_AHEAD(2));
+   if(err != OPUS_BAD_ARG)test_failed();
+   cfgs++;
+   err=opus_decoder_ctl(dec, OPUS_SET_DEEP_PLC_ANALYSE_AHEAD(1));
+   if(err != OPUS_OK)test_failed();
+   cfgs++;
+   VG_UNDEF(&i,sizeof(i));
+   err=opus_decoder_ctl(dec, OPUS_GET_DEEP_PLC_ANALYSE_AHEAD(&i));
+   VG_CHECK(&i,sizeof(i));
+   if(err != OPUS_OK || i!=1)test_failed();
+   cfgs++;
+   err=opus_decoder_ctl(dec, OPUS_SET_DEEP_PLC_ANALYSE_AHEAD(0));
+   if(err != OPUS_OK)test_failed();
+   cfgs++;
+   fprintf(stdout,"    OPUS_SET_DEEP_PLC_ANALYSE_AHEAD .............. OK.\n");
+   fprintf(stdout,"    OPUS_GET_DEEP_PLC_ANALYSE_AHEAD .............. OK.\n");
+#endif
+
    /*Reset the decoder*/
    dec2=(OpusDecoder*)malloc(opus_decoder_get_size(2));
    memcpy(dec2,dec,opus_decoder_get_size(2));

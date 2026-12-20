@@ -54,6 +54,7 @@ struct LPCNetPLCState {
   LPCNetEncState enc;
   int loaded;
   int arch;
+  int analyse_ahead;
 
 #define LPCNET_PLC_RESET_START fec
   float fec[PLC_MAX_FEC][NB_FEATURES];
