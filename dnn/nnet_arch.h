@@ -137,6 +137,9 @@ void RTCD_SUF(compute_linear_) (const LinearLayer *linear, float *out, const flo
 #ifdef USE_SU_BIAS
      bias = linear->subias;
 #endif
+   } else if (linear->weights_int4 != NULL) {
+     /* The 4-bit kernels take signed inputs on every architecture, so no SU bias here. */
+     cgemv8x4_int4(out, linear->weights_int4, linear->scale, N, M, in);
    }
    else OPUS_CLEAR(out, N);
    if (bias != NULL) {

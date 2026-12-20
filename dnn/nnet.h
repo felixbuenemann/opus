@@ -52,6 +52,8 @@ typedef struct {
 #define WEIGHT_TYPE_int 1
 #define WEIGHT_TYPE_qweight 2
 #define WEIGHT_TYPE_int8 3
+/* Quantized weights with two 4-bit weights per byte, see cgemv8x4_int4(). */
+#define WEIGHT_TYPE_int4 4
 
 typedef struct {
   char head[4];
@@ -73,6 +75,8 @@ typedef struct {
   const float *scale;
   int nb_inputs;
   int nb_outputs;
+  /* Set instead of weights when the model stores this layer with 4-bit weights. */
+  const opus_uint8 *weights_int4;
 } LinearLayer;
 
 /* Generic sparse affine transformation. */

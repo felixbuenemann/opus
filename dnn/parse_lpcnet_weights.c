@@ -104,6 +104,19 @@ static const void *opt_array_check(const WeightArray *arrays, const char *name, 
   else return NULL;
 }
 
+/* Quantized weights come as one byte per weight or, for arrays of type WEIGHT_TYPE_int4,
+   as two weights per byte. Which one it is gets decided by the data, not by the caller. */
+static const void *find_qweights_check(const WeightArray *arrays, const char *name, int nb_weights, int *int4) {
+  const WeightArray *a = find_array_entry(arrays, name);
+  *int4 = 0;
+  if (a->name == NULL) return NULL;
+  if (a->type == WEIGHT_TYPE_int4) {
+    *int4 = 1;
+    return ((nb_weights&1) == 0 && a->size == nb_weights/2) ? a->data : NULL;
+  }
+  return a->size == nb_weights ? a->data : NULL;
+}
+
 static const void *find_idx_check(const WeightArray *arrays, const char *name, int nb_in, int nb_out, int *total_blocks) {
   int remain;
   const int *idx;
@@ -151,18 +164,20 @@ int linear_init(LinearLayer *layer, const WeightArray *arrays,
   layer->weights_idx = NULL;
   layer->diag = NULL;
   layer->scale = NULL;
+  layer->weights_int4 = NULL;
   if (nb_inputs > MAX_INPUTS) return 1;
   if (bias != NULL) {
     if ((layer->bias = (const float*)find_array_check(arrays, bias, nb_outputs*sizeof(layer->bias[0]))) == NULL) return 1;
   }
-  if (subias != NULL) {
-    if ((layer->subias = (const float*)find_array_check(arrays, subias, nb_outputs*sizeof(layer->subias[0]))) == NULL) return 1;
-  }
   if (weights_idx != NULL) {
     int total_blocks;
+    int int4;
     if ((layer->weights_idx = (const int*)find_idx_check(arrays, weights_idx, nb_inputs, nb_outputs, &total_blocks)) == NULL) return 1;
     if (weights != NULL) {
-      if ((layer->weights = (const opus_int8*)find_array_check(arrays, weights, SPARSE_BLOCK_SIZE*total_blocks*sizeof(layer->weights[0]))) == NULL) return 1;
+      const void *w = find_qweights_check(arrays, weights, SPARSE_BLOCK_SIZE*total_blocks, &int4);
+      /* There is no sparse kernel for 4-bit weights. */
+      if (w == NULL || int4) return 1;
+      layer->weights = (const opus_int8*)w;
     }
     if (float_weights != NULL) {
       layer->float_weights = (const float*)opt_array_check(arrays, float_weights, SPARSE_BLOCK_SIZE*total_blocks*sizeof(layer->float_weights[0]), &err);
@@ -170,12 +185,26 @@ int linear_init(LinearLayer *layer, const WeightArray *arrays,
     }
   } else {
     if (weights != NULL) {
-      if ((layer->weights = (const opus_int8*)find_array_check(arrays, weights, nb_inputs*nb_outputs*sizeof(layer->weights[0]))) == NULL) return 1;
+      int int4;
+      const void *w = find_qweights_check(arrays, weights, nb_inputs*nb_outputs, &int4);
+      if (w == NULL) return 1;
+      if (int4) {
+        /* The 4-bit kernel only does whole blocks of 8 outputs by 4 inputs. */
+        if ((nb_inputs&3) || (nb_outputs&7)) return 1;
+        layer->weights_int4 = (const opus_uint8*)w;
+      } else {
+        layer->weights = (const opus_int8*)w;
+      }
     }
     if (float_weights != NULL) {
       layer->float_weights = (const float*)opt_array_check(arrays, float_weights, nb_inputs*nb_outputs*sizeof(layer->float_weights[0]), &err);
       if (err) return 1;
     }
+  }
+  if (subias != NULL) {
+    /* 4-bit layers never use the SU bias, so their data may leave it out. */
+    layer->subias = (const float*)opt_array_check(arrays, subias, nb_outputs*sizeof(layer->subias[0]), &err);
+    if (err || (layer->subias == NULL && layer->weights_int4 == NULL)) return 1;
   }
   if (diag != NULL) {
     if ((layer->diag = (const float*)find_array_check(arrays, diag, nb_outputs*sizeof(layer->diag[0]))) == NULL) return 1;
